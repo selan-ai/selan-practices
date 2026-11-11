@@ -264,16 +264,36 @@ def local_gates(root):
     return hooks
 
 
+LOCKFILES = (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lock", "bun"), ("bun.lockb", "bun"))
+# pnpm runs a script by its bare name, as CI and AGENTS.md write it, unless pnpm has a command of that name.
+PNPM_OWN = {"add", "audit", "create", "deploy", "dlx", "env", "exec", "init", "install", "link", "list",
+            "outdated", "pack", "patch", "publish", "rebuild", "remove", "setup", "store", "update", "why"}
+
+
+def package_manager(root, pkg):
+    """The repository's package manager: `packageManager` first, then the lockfile."""
+    declared = str(pkg.get("packageManager") or "").split("@")[0]
+    if declared in ("npm", "pnpm", "yarn", "bun"):
+        return declared
+    return next((pm for lock, pm in LOCKFILES if (root / lock).is_file()), "npm")
+
+
+def run_command(pm, script):
+    return f"pnpm {script}" if pm == "pnpm" and script not in PNPM_OWN else f"{pm} run {script}"
+
+
 def commands(root):
     """The checks a developer can run: package.json scripts, Makefile targets, scripts/*.sh."""
     found = {}
     pkg = root / "package.json"
     if pkg.is_file():
         try:
-            for k, v in (json.loads(pkg.read_text()).get("scripts") or {}).items():
+            data = json.loads(pkg.read_text())
+            pm = package_manager(root, data)
+            for k, v in (data.get("scripts") or {}).items():
                 kinds = sorted(set(kinds_of(k) + kinds_of(v) + kinds_of(wrapped(root, v))))
                 if kinds:
-                    found[f"npm run {k}"] = kinds
+                    found[run_command(pm, k)] = kinds
         except ValueError:
             pass
     mk = root / "Makefile"

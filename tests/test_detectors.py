@@ -166,6 +166,19 @@ class SubdirectoryScripts(Sandbox):
         self.assertEqual(jobs["back"]["followed"], [])
 
 
+class PackageManager(Sandbox):
+    def test_names_the_package_manager_the_repository_runs(self):
+        pkg = self.root / "package.json"
+        pkg.write_text('{"scripts": {"lint": "biome check ."}}')
+        self.assertEqual(list(gates.commands(self.root)), ["npm run lint"])
+        (self.root / "pnpm-lock.yaml").write_text("")
+        self.assertEqual(list(gates.commands(self.root)), ["pnpm lint"])
+        pkg.write_text('{"scripts": {"audit": "gitleaks detect"}}')
+        self.assertEqual(list(gates.commands(self.root)), ["pnpm run audit"])
+        pkg.write_text('{"packageManager": "yarn@4.5.0", "scripts": {"lint": "biome check ."}}')
+        self.assertEqual(list(gates.commands(self.root)), ["yarn run lint"])
+
+
 class ShellSetup(unittest.TestCase):
     def test_splits_the_setup_in_front_of_a_command_and_writes_home_one_way(self):
         home = digest.HOME_DIR
