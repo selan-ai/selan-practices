@@ -179,6 +179,24 @@ class PackageManager(Sandbox):
         self.assertEqual(list(gates.commands(self.root)), ["yarn run lint"])
 
 
+class WorkspaceTasks(Sandbox):
+    def test_follows_a_script_into_each_workspace_package_task(self):
+        (self.root / "package.json").write_text(
+            '{"scripts": {"build": "vp run --filter \\"!starter\\" --cache build", "lint": "pnpm run lint:check && pnpm run build", "lint:check": "vp lint"}}')
+        (self.root / "pnpm-workspace.yaml").write_text("packages:\n  - packages/*\n\ncatalog:\n  vite: 7.3.6\n")
+        for name, cfg in (("cli", "export default { run: { tasks: { build: { command: 'tsc -p tsconfig.json' } } } }"),
+                          ("worker", "export default { run: { tasks: { test: { command: 'vitest run' } } } }")):
+            (self.root / "packages" / name).mkdir(parents=True)
+            (self.root / "packages" / name / "package.json").write_text("{}")
+            (self.root / "packages" / name / "vite.config.ts").write_text(cfg)
+        (self.root / ".gitlab-ci.yml").write_text("test:\n  script:\n    - pnpm lint\n")
+        self.assertIn("typecheck", gates.commands(self.root)["npm run lint"])
+        job = gates.ci_jobs(self.root)[0]
+        self.assertIn("typecheck", job["kinds"])
+        self.assertEqual(job["followed"], [
+            "`vp run --filter \"!starter\" --cache build` runs packages/cli/vite.config.ts's `tsc -p tsconfig.json`"])
+
+
 class ShellSetup(unittest.TestCase):
     def test_splits_the_setup_in_front_of_a_command_and_writes_home_one_way(self):
         home = digest.HOME_DIR

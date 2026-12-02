@@ -121,10 +121,48 @@ def length_check(script):
     return m.group(0) if m else ""
 
 
-def expand(text, scripts, root, followed=None):
+def workspace_dirs(root):
+    """The packages a workspace runner reaches: pnpm-workspace.yaml's `packages:`, or package.json's `workspaces`."""
+    globs = []
+    try:
+        m = re.search(r"(?ms)^packages:[ \t]*\n((?:[ \t]*(?:-.*|#.*)?\n)*)", (root / "pnpm-workspace.yaml").read_text(errors="replace") + "\n")
+        globs = re.findall(r"(?m)^[ \t]*-[ \t]*['\"]?([^'\"\s#]+)", m.group(1)) if m else []
+    except OSError:
+        pass
+    if not globs:
+        try:
+            ws = json.loads((root / "package.json").read_text()).get("workspaces") or []
+            globs = ws.get("packages") or [] if isinstance(ws, dict) else ws
+        except (OSError, ValueError, AttributeError):
+            pass
+    return sorted({d for g in globs if isinstance(g, str) and not g.startswith("!")
+                   for d in root.glob(g.rstrip("/")) if (d / "package.json").is_file()})
+
+
+def workspace_task(root, name):
+    """`vp run build`, `turbo run build`, `pnpm -r build`: each package's own `build`, a package.json script or a Vite+ task."""
+    found = []
+    for d in workspace_dirs(root):
+        rel = os.path.relpath(d, root)
+        if package_scripts(d).get(name):
+            found.append((f"{rel}/package.json", package_scripts(d)[name]))
+        for cfg in sorted(d.glob("vite.config.*")):
+            m = re.search(rf"""(?:^|[\s{{,])['"]?{re.escape(name)}['"]?\s*:\s*\{{[^{{}}]*?\bcommand\s*:\s*(['"`])(.+?)\1""",
+                          cfg.read_text(errors="replace"))
+            if m:
+                found.append((f"{rel}/{cfg.name}", m.group(2)))
+    return found
+
+
+# A runner that runs one task in every workspace package; its bare words after the flags name the task.
+RUNNER = re.compile(r"\b(?:vp run|turbo(?: run)?|lerna run|nx run-many|pnpm (?:-r|--recursive|-F|--filter)\b)[^\n;&|]*")
+
+
+def expand(text, scripts, root, followed=None, depth=0):
     """`pnpm run build` means whatever package.json says build is: `tsc && tsup` is a typecheck too.
 
-    After `cd fake-selan`, or with `--prefix fake-selan`, `npm test` is fake-selan's package.json's `test`."""
+    After `cd fake-selan`, or with `--prefix fake-selan`, `npm test` is fake-selan's package.json's `test`.
+    `pnpm lint` that runs `pnpm run build` that runs `vp run build` reaches each package's `tsc`."""
     text = re.sub(r"\bgolangci-lint run\b", lambda m: f"{m.group(0)} {golangci_formatters(root)} {golangci_budget(root)}", text)
     cwd = [root]
 
@@ -137,7 +175,17 @@ def expand(text, scripts, root, followed=None):
         body = (package_scripts(d) if d != root else scripts).get(m.group("name"), "")
         if body and d != root and followed is not None:
             followed.append(f"`{m.group(0).strip()}` in {os.path.relpath(d, root)}/ is its package.json's `{body}`")
-        return f"{m.group(0)} {body} {wrapped(d, body)}"
+        inner = expand(body, package_scripts(d) if d != root else scripts, d, followed, depth + 1) if body and depth < 3 else body
+        return f"{m.group(0)} {inner} {wrapped(d, body)}"
+
+    def runner(m):
+        words = [w for w in m.group(0).split()[2:] if re.fullmatch(r"[\w:-]+", w)]
+        tasks = [t for w in words for t in workspace_task(root, w)]
+        if tasks and followed is not None:
+            followed.append(f"`{m.group(0).strip()}` runs " + ", ".join(f"{f}'s `{c}`" for f, c in tasks))
+        return f"{m.group(0)} " + " ".join(c for _, c in tasks)
+
+    text = RUNNER.sub(runner, text)
     return re.sub(r"\bcd\s+(['\"]?)(?P<cd>[^\s;&|'\"]+)\1"
                   r"|\b(?:npm|pnpm|yarn)(?: -s)?(?: (?:--prefix|--dir|--cwd|-C)[ =](?P<dir>\S+))?(?: run)? (?P<name>[\w:-]+)",
                   script, text)
@@ -291,7 +339,7 @@ def commands(root):
             data = json.loads(pkg.read_text())
             pm = package_manager(root, data)
             for k, v in (data.get("scripts") or {}).items():
-                kinds = sorted(set(kinds_of(k) + kinds_of(v) + kinds_of(wrapped(root, v))))
+                kinds = sorted(set(kinds_of(k) + kinds_of(expand(v, data.get("scripts"), root)) + kinds_of(wrapped(root, v))))
                 if kinds:
                     found[run_command(pm, k)] = kinds
         except ValueError:
