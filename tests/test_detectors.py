@@ -149,6 +149,16 @@ class OffMergeRequests(Sandbox):
         self.assertEqual((ladder["build"]["ciBlocking"], ladder["build"]["ciOffMR"]), (["test"], ["deploy-dev (default branch)"]))
 
 
+class Kinds(unittest.TestCase):
+    def test_a_test_script_named_for_e2e_and_an_e2e_tsconfig_are_no_unit_or_e2e_run(self):
+        self.assertEqual(gates.kinds_of("pnpm test:e2e:ci playwright test"), ["e2e"])
+        self.assertEqual(gates.kinds_of("pnpm typecheck tsc --noEmit && tsc -p tsconfig.e2e.json"), ["typecheck"])
+        self.assertEqual(gates.kinds_of("POSTGRES_PASSWORD: test-only"), [])
+        for unit in ("pnpm test", "npm test -- --ci", "pnpm test:coverage", "python -m unittest discover -s tests"):
+            self.assertIn("unit", gates.kinds_of(unit), unit)
+        self.assertIn("e2e", gates.kinds_of("cd e2e && npx playwright test"))
+
+
 class SubdirectoryScripts(Sandbox):
     def test_npm_after_cd_or_with_prefix_reads_that_directorys_package_json(self):
         (self.root / "package.json").write_text('{"scripts": {"test": "jest"}}')
