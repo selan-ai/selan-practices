@@ -23,9 +23,11 @@ KINDS = [
     # `pnpm exec tsup` in a CI script is the build even where the `build` script is not called.
     # `go vet ./...` and `go test ./...` compile every package of the module, cmd/ included.
     ("build", r"\bbuild\b|\btsup\b|\btsdown\b|\besbuild\b|\bwebpack\b|\brollup -c\b|\bgo (?:vet|test)\b[^\n]*\./\.\.\."),
-    ("unit", r"\bjest\b|vitest|go test|pytest|\btest(:quiet|:coverage)?\b|check\.sh|test\.sh"),
+    # `pnpm test:e2e` and `playwright test` are no unit run: a `test` script counts only bare or as `:quiet`/`:coverage`.
+    ("unit", r"\bjest\b|vitest|go test|pytest|\bunittest\b|(?<!playwright )\btest(:quiet|:coverage)?(?![\w:-])|check\.sh|test\.sh"),
     ("integration", r"integration"),
-    ("e2e", r"playwright|\be2e\b"),
+    # `tsc -p tsconfig.e2e.json` typechecks the e2e files; it runs none of them.
+    ("e2e", r"playwright|(?<!tsconfig\.)\be2e\b"),
     # gocognit, funlen and the like: golangci-lint's own complexity caps, named after `golangci-lint run` by expand().
     ("budget", r"comment-budget|file-size|file-length|filecheck|size-limit|complexity|gocognit|gocyclo|cyclop|funlen|nestif|maintidx"),
     ("secrets", r"gitleaks|trufflehog|detect-secrets|secret-scan|scan-secrets"),
