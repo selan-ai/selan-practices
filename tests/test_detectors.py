@@ -158,6 +158,12 @@ class Kinds(unittest.TestCase):
             self.assertIn("unit", gates.kinds_of(unit), unit)
         self.assertIn("e2e", gates.kinds_of("cd e2e && npx playwright test"))
 
+    def test_shellcheck_is_lint_and_the_files_it_reads_are_no_rung(self):
+        self.assertEqual(gates.kinds_of("bash -n vps/build-qemu.sh\nshellcheck -x scripts/*.sh vps/build-qemu.sh test.sh"), ["lint"])
+        self.assertEqual(gates.kinds_of("shellcheck build.sh && ./scripts/test.sh"), ["lint", "unit"])
+        self.assertEqual(gates.kinds_of("# shellcheck disable=SC2086\n./deploy.sh"), [])
+        self.assertEqual(gates.kinds_of("bash -n entrypoint.sh"), [])
+
 
 class SubdirectoryScripts(Sandbox):
     def test_npm_after_cd_or_with_prefix_reads_that_directorys_package_json(self):

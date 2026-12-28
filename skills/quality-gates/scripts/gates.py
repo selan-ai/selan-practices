@@ -14,11 +14,13 @@ from pathlib import Path
 from friction import LENGTH_SCRIPT, friction, print_friction
 
 HOME = Path.home() / ".claude"
+# `# shellcheck disable=SC2086` is a comment to it, not a run of it.
+SHELLCHECK = r"\bshellcheck\b(?! \w[\w-]*=)"
 # The ladder, cheapest first: a change should clear each rung before it reaches the next.
 KINDS = [
     # `biome check` without --write fails on unformatted code too.
     ("format", r"prettier|biome (format|check|ci)\b|gofmt|gofumpt|goimports|golines|\bgci\b|golangci-lint fmt|ruff format|\bblack\b|--write"),
-    ("lint", r"biome (check|lint|ci)|eslint|go vet|golangci|ruff( check)?\b|\blint\b"),
+    ("lint", r"biome (check|lint|ci)|eslint|go vet|golangci|ruff( check)?\b|\blint\b|" + SHELLCHECK),
     ("typecheck", r"\btsc\b|typecheck|mypy|pyright|go vet|go build"),
     # `pnpm exec tsup` in a CI script is the build even where the `build` script is not called.
     # `go vet ./...` and `go test ./...` compile every package of the module, cmd/ included.
@@ -35,6 +37,8 @@ KINDS = [
 ]
 RESERVED = {"workflow", "default", "stages", "variables", "include", "image", "services",
             "before_script", "after_script", "cache", "spec"}
+# `shellcheck scripts/build.sh`, `bash -n test.sh`: the files are read, not run, so their names are no rung.
+READS_FILES = re.compile(rf"({SHELLCHECK}|\b(?:ba|da|z)?sh -n\b)[^\n;&|]*")
 CHECK = re.compile("|".join(p for k, p in KINDS if k in ("lint", "typecheck", "unit", "format")))
 COMMIT = re.compile(r"(^|[;&|]\s*)git( -C \S+)? commit\b")
 # `node tooling/check.ts`: a script that runs a wrapper file, whose string literals name what it spawns.
@@ -66,6 +70,7 @@ def main_checkout(path):
 
 
 def kinds_of(text):
+    text = READS_FILES.sub(r"\1", text)
     return [k for k, p in KINDS if re.search(p, text, re.I)]
 
 
