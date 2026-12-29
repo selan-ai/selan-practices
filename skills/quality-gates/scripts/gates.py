@@ -89,7 +89,7 @@ def wrapped(root, script):
     except OSError:
         return ""
     # `import { build } from 'esbuild'` names a module, not a command it runs.
-    text = re.sub(r"(?m)^\s*//.*$|\bfrom\s+(['\"]).*?\1|\b(?:require|import)\((['\"]).*?\2\)", "", text)
+    text = re.sub(r"(?m)^\s*//.*$|^\s*/\*[\s\S]*?\*/|\bfrom\s+(['\"]).*?\1|\b(?:require|import)\((['\"]).*?\2\)", "", text)
     return " ".join("".join(s) for s in LITERAL.findall(text))
 
 
@@ -194,7 +194,8 @@ def expand(text, scripts, root, followed=None, depth=0):
 
     text = RUNNER.sub(runner, text)
     return re.sub(r"\bcd\s+(['\"]?)(?P<cd>[^\s;&|'\"]+)\1"
-                  r"|\b(?:npm|pnpm|yarn)(?: -s)?(?: (?:--prefix|--dir|--cwd|-C)[ =](?P<dir>\S+))?(?: run)? (?P<name>[\w:-]+)",
+                  # `bun test` and `bun build` are bun's own commands, whatever package.json calls its scripts.
+                  r"|\b(?:npm|pnpm|yarn|bun(?!(?: --cwd[ =]\S+)? (?:test|build)\b))(?: -s)?(?: (?:--prefix|--dir|--cwd|-C)[ =](?P<dir>\S+))?(?: run)? (?P<name>[\w:-]+)",
                   script, text)
 
 
@@ -319,18 +320,26 @@ def local_gates(root):
     return hooks
 
 
-LOCKFILES = (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lock", "bun"), ("bun.lockb", "bun"))
+LOCKFILES = (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lock", "bun"), ("bun.lockb", "bun"), ("package-lock.json", "npm"))
 # pnpm runs a script by its bare name, as CI and AGENTS.md write it, unless pnpm has a command of that name.
 PNPM_OWN = {"add", "audit", "create", "deploy", "dlx", "env", "exec", "init", "install", "link", "list",
             "outdated", "pack", "patch", "publish", "rebuild", "remove", "setup", "store", "update", "why"}
 
 
 def package_manager(root, pkg):
-    """The repository's package manager: `packageManager` first, then the lockfile."""
+    """The repository's package manager: `packageManager` first, then the lockfile; of two, the one CI or the Dockerfile installs from."""
     declared = str(pkg.get("packageManager") or "").split("@")[0]
     if declared in ("npm", "pnpm", "yarn", "bun"):
         return declared
-    return next((pm for lock, pm in LOCKFILES if (root / lock).is_file()), "npm")
+    locked = [pm for lock, pm in LOCKFILES if (root / lock).is_file()]
+    return next((pm for pm in locked if len(locked) > 1 and installs(root, pm)), locked[0] if locked else "npm")
+
+
+def installs(root, pm):
+    """`bun install --frozen-lockfile` in CI: a pnpm-lock.yaml beside bun.lock is a leftover. `npm install -g` installs a tool."""
+    files = [root / ".gitlab-ci.yml", root / "Dockerfile", *(root / ".github" / "workflows").glob("*.y*ml")]
+    text = "\n".join(COMMENT.sub("", f.read_text(errors="replace")) for f in files if f.is_file())
+    return bool(re.search(rf"\b{pm} (?:install|ci|i)\b(?![^\n;&|]* (?:-g|--global)\b)", text))
 
 
 def run_command(pm, script):
