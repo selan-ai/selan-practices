@@ -27,10 +27,27 @@ def main_checkout(path):
         return path
 
 
+def package_manager(root):
+    """package.json's `packageManager`, then the lockfile; of two, the one CI or the Dockerfile installs from."""
+    try:
+        declared = str(json.loads((root / "package.json").read_text()).get("packageManager") or "").split("@")[0]
+    except (OSError, ValueError, AttributeError):
+        declared = ""
+    if declared in LOCKS.values():
+        return declared
+    locked = [v for k, v in LOCKS.items() if (root / k).exists()]
+    if len(set(locked)) > 1:
+        files = [root / ".gitlab-ci.yml", root / "Dockerfile", *(root / ".github" / "workflows").glob("*.y*ml")]
+        text = "\n".join(re.sub(r"(?m)(?:^|\s)#.*$", "", f.read_text(errors="replace")) for f in files if f.is_file())
+        # `npm install -g` installs a tool, not the repository.
+        locked.sort(key=lambda pm: not re.search(rf"\b{pm} (?:install|ci|i)\b(?![^\n;&|]* (?:-g|--global)\b)", text))
+    return locked[0] if locked else "npm"
+
+
 def stack(root):
     found = []
     if (root / "package.json").is_file():
-        pm = next((v for k, v in LOCKS.items() if (root / k).exists()), "npm")
+        pm = package_manager(root)
         node = (root / ".nvmrc").read_text().strip() if (root / ".nvmrc").is_file() else None
         found.append(f"node ({pm}{', node ' + node if node else ''})")
     if (root / "go.mod").is_file():
@@ -55,7 +72,7 @@ def commands(root):
     out = []
     pkg = root / "package.json"
     if pkg.is_file():
-        pm = next((v for k, v in LOCKS.items() if (root / k).exists()), "npm")
+        pm = package_manager(root)
         try:
             scripts = json.loads(pkg.read_text()).get("scripts") or {}
         except ValueError:

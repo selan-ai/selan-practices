@@ -8,8 +8,10 @@ import unittest
 from pathlib import Path
 
 SKILLS = Path(__file__).resolve().parent.parent / "skills"
-sys.path[:0] = [str(SKILLS / "quality-gates" / "scripts"), str(SKILLS / "context-audit" / "scripts")]
+sys.path[:0] = [str(SKILLS / "quality-gates" / "scripts"), str(SKILLS / "context-audit" / "scripts"),
+                str(SKILLS / "setup" / "scripts")]
 
+import bootstrap  # noqa: E402
 import digest  # noqa: E402
 import friction  # noqa: E402
 import gates  # noqa: E402
@@ -193,6 +195,38 @@ class PackageManager(Sandbox):
         self.assertEqual(list(gates.commands(self.root)), ["pnpm run audit"])
         pkg.write_text('{"packageManager": "yarn@4.5.0", "scripts": {"lint": "biome check ."}}')
         self.assertEqual(list(gates.commands(self.root)), ["yarn run lint"])
+
+    def test_of_two_lockfiles_names_the_one_ci_installs_from(self):
+        (self.root / "package.json").write_text('{"scripts": {"lint": "biome check"}}')
+        for lock in ("pnpm-lock.yaml", "bun.lock"):
+            (self.root / lock).write_text("")
+        ci = self.root / ".gitlab-ci.yml"
+        for installs, pm, command in (("bun install --frozen-lockfile", "bun", "bun run lint"),
+                                      ("pnpm install && bun install -g knip", "pnpm", "pnpm lint"),
+                                      ("make  # bun install", "pnpm", "pnpm lint")):
+            ci.write_text(f"test:\n  script:\n    - {installs}\n")
+            self.assertEqual(list(gates.commands(self.root)), [command])
+            self.assertEqual(bootstrap.stack(self.root), [f"node ({pm})"])
+
+
+class BunScripts(Sandbox):
+    def test_reads_what_a_bun_script_runs_and_leaves_buns_own_commands(self):
+        (self.root / "package.json").write_text(
+            '{"scripts": {"lint": "biome check", "types": "tsc --noEmit", "test": "playwright test", "build": "vite build && gitleaks dir"}}')
+        (self.root / ".gitlab-ci.yml").write_text(
+            "check:\n  script:\n    - bun run lint\n    - bun types\n"
+            "own:\n  script:\n    - bun test --coverage\n    - bun build src/a.ts\n"
+            "e2e-run:\n  script:\n    - bun run test\n")
+        kinds = {j["name"]: j["kinds"] for j in gates.ci_jobs(self.root)}
+        self.assertEqual(kinds["check"], ["format", "lint", "typecheck"])
+        self.assertEqual(kinds["own"], ["build", "unit"])
+        self.assertIn("e2e", kinds["e2e-run"])
+
+    def test_reads_no_block_comment_of_a_script_file_as_a_command(self):
+        (self.root / "package.json").write_text('{"scripts": {"dev": "bun --watch server.ts", "gate": "bun gate.ts"}}')
+        (self.root / "server.ts").write_text("/**\n * `app.test.ts` drives it.\n */\nserve('src/**/*.ts')\n")
+        (self.root / "gate.ts").write_text("/* runs it */\nrun('src/**/*.ts', 'vitest')\n")
+        self.assertEqual(gates.commands(self.root), {"npm run gate": ["unit"]})
 
 
 class WorkspaceTasks(Sandbox):
