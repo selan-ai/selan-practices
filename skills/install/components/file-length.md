@@ -31,7 +31,8 @@ Ruff, Clippy, detekt, ktlint and RuboCop have no file-length rule (RuboCop's `Cl
 `ModuleLength` measure something else); say so rather than enabling one of those.
 
 Generated files are never counted: `*.d.ts`, `*_pb.*`, `*.pb.go`, `*.gen.*`, `*.g.dart`,
-`*.freezed.dart`, `*.Designer.cs`, `*.min.js`, `dist/`, `build/`, `vendor/`.
+`*.freezed.dart`, `*.Designer.cs`, `*.min.js`, `dist/`, `build/`, `vendor/`, and any file whose
+header says so (`Code generated … DO NOT EDIT`, `@generated`).
 
 ```jsonc
 // biome.json. No skipBlankLines: it also skips comment lines, and long files pass
