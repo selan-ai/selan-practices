@@ -116,6 +116,32 @@ class LongFiles(Sandbox):
                          ["./tools/filecheck in blocking CI job go"])
         self.assertEqual([j["name"] for j in jobs if "budget" in j["kinds"]], ["go", "size"])
 
+    def test_a_go_test_that_walks_the_repository_for_long_files_is_the_rule(self):
+        tool = 'const maxLines = 600\nfunc walk() { filepath.WalkDir(root, f) }\n' \
+               'if !strings.HasSuffix(p, ".go") {}\nif lines > maxLines && !strings.HasSuffix(p, "_test.go") {}\n'
+        up, temp = 'walk(filepath.Join("..", ".."))\n', "walk(t.TempDir())\n"
+        for path, text in {"tools/filecheck/main.go": tool, "tools/filecheck/main_test.go": up,
+                           "tools/own/main.go": tool, "tools/own/main_test.go": temp,
+                           "tools/tagged/main.go": tool, "tools/tagged/main_test.go": "//go:build nightly\n" + up,
+                           "lint/go.mod": "module lint\n", "lint/size/main.go": tool, "lint/size/main_test.go": up,
+                           "tail/tail.go": tool.replace("lines > maxLines", "ok"), "tail/tail_test.go": up}.items():
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).write_text(text)
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
+
+        def rules(ci):
+            (self.root / ".gitlab-ci.yml").write_text(ci)
+            return friction.friction(self.root, self.root, lambda *_: False, [], gates.ci_jobs(self.root))["lengthRules"]
+        self.assertEqual(rules("test:\n  script:\n    - >\n      go run gotest.tools/gotestsum@v1 --\n      ./... -race\n"),
+                         ["tools/filecheck (maxLines = 600 for .go files, _test.go exempt), a Go test that blocking CI job test runs"])
+        for ci in ("test:\n  allow_failure: true\n  script:\n    - go test ./...\n",
+                   "test:\n  script:\n    - go test ./...\n  rules:\n    - if: $CI_COMMIT_TAG\n",
+                   "test:\n  script:\n    - go test ./internal/... -coverpkg=./...\n    - go vet ./...\n",
+                   "test:\n  script:\n    - (cd lint && go test ./...)\n",
+                   "test:\n  script:\n    - go test -run TestOne ./...\n"):
+            self.assertEqual(rules(ci), [], ci)
+
 
 class GoBuild(Sandbox):
     def test_go_vet_over_the_module_is_the_build_rung_and_says_so(self):
