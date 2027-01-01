@@ -63,6 +63,10 @@ LENGTH_RULE = re.compile(r"noExcessiveLinesPerFile|[\"']max-lines[\"']|file-leng
                          r"|\bFileLength\b|file_length|file_max_lines|FileLengthChecker")
 # A CI step that is the rule itself: `./scripts/check-file-size.sh`, `go run ./tools/filecheck .`.
 LENGTH_SCRIPT = re.compile(r"[\w./-]*(?:file[-_]?size|file[-_]?length|filecheck|max[-_]lines)[\w./-]*", re.I)
+# The same rule as a Go test that `go test ./...` runs: `const maxLines = 600`, compared, and a walk up to the repository's root.
+GO_LIMIT = re.compile(r"\b(max_?(?:file_?)?lines|(?:file_?)?line_?limit)\b(?:\s+int)?\s*=\s*(\d[\d_]{2,})", re.I)
+GO_WALK = re.compile(r"\bWalk(?:Dir)?\(|\bls-files\b")
+GO_ROOT = re.compile(r"""["`](?:\.\.["`/]|go\.mod["`])""")
 LINT_CONFIGS = ("biome.json", "biome.jsonc", "eslint.config.js", "eslint.config.mjs", "eslint.config.cjs",
                 "eslint.config.ts", ".eslintrc", ".eslintrc.json", ".eslintrc.js", ".eslintrc.cjs", ".oxlintrc.json",
                 ".golangci.yml", ".golangci.yaml", ".golangci.toml", "pyproject.toml", ".pylintrc", "setup.cfg",
@@ -187,8 +191,42 @@ def length_rules(root):
     return found
 
 
+def go_length_tests(root):
+    """Packages whose own test fails on a long .go file of this module: `tools/filecheck (maxLines = 600 for .go files)`."""
+    try:
+        out = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "*.go", "*go.mod"], capture_output=True, timeout=30, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    packages, modules = {}, []
+    for rel in filter(None, out.decode(errors="replace").split("\0")):
+        d, _, name = rel.rpartition("/")
+        if name == "go.mod":
+            modules += [d + "/"] if d else []
+        elif name.endswith(".go") and not GENERATED.search(rel) and (root / rel).is_file():
+            packages.setdefault(d, []).append(name)
+    found = []
+    for d, names in sorted(packages.items()):
+        # Another module's tests are not in this one's `./...`.
+        if not any(n.endswith("_test.go") for n in names) or any(f"{d}/".startswith(m) for m in modules):
+            continue
+        texts = {n: re.sub(r"(?m)^\s*//(?!go:build).*$", "", (root / d / n).read_text(errors="replace")) for n in names}
+        # A test behind a build tag is not in a plain `go test`; one that stays in a temp dir tests the tool, not the repository.
+        tests = [t for n, t in texts.items() if n.endswith("_test.go") and not re.search(r"(?m)^//go:build", t)]
+        if not any(GO_ROOT.search(t) for t in tests):
+            continue
+        text = "\n".join([t for n, t in texts.items() if not n.endswith("_test.go")] + tests)
+        limit = GO_LIMIT.search(text)
+        over = limit and re.search(rf">=?\s*{limit.group(1)}\b.*", text)
+        if over and GO_WALK.search(text) and '".go"' in text:
+            exempt = ", _test.go exempt" if '"_test.go"' in over.group(0) else ""
+            found.append(f"{d or '.'} ({limit.group(1)} = {limit.group(2)} for .go files{exempt})")
+    return found
+
+
 def friction(root, files, foreign, hooks, jobs=()):
     lint, types, codes, fmt = failures(root, foreign)
+    gates = [j for j in jobs if j["blocking"] and not j.get("offMR")]
+    go_job = next((j["name"] for j in gates if j.get("goTests")), None)
     told, plugins = instructions_text(files), enabled_plugins(files)
     return {
         "lintRules": [{"tool": t, "rule": r, "failures": n, "named": r.split("/")[-1] in told}
@@ -200,7 +238,8 @@ def friction(root, files, foreign, hooks, jobs=()):
         "formatHooks": [h["where"] for h in hooks if h["where"] == "claude PostToolUse" and "format" in h["kinds"]],
         "longFiles": long_files(files),
         "lengthRules": length_rules(files) + [f"{j['lengthCheck']} in blocking CI job {j['name']}"
-                                              for j in jobs if j.get("lengthCheck") and j["blocking"]],
+                                              for j in gates if j.get("lengthCheck")]
+                       + [f"{t}, a Go test that blocking CI job {go_job} runs" for t in (go_length_tests(files) if go_job else [])],
     }
 
 

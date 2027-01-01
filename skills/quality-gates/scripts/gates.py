@@ -128,6 +128,15 @@ def length_check(script):
     return m.group(0) if m else ""
 
 
+def go_tests(script):
+    """`go test ./...` or `gotestsum -- ./...` at the root runs every package's tests, a file-length test included."""
+    script = re.sub(r"\(\s*cd [^()]*\)", "", script)
+    # After `cd lint` the rest of the job tests another directory; `cd $CI_PROJECT_DIR` stays.
+    script = re.split(r"\bcd\s+(?![\"']?\$)|\bworking-directory:", script)[0]
+    return any(re.search(r"\bgo test\b|\bgotestsum\b", c) and re.search(r"\s\./\.\.\.(?=\s|$)", c) and not re.search(r"\s-run\b", c)
+               for c in re.split(r"\n\s*(?:- |(?=go ))|[;&|]", script))
+
+
 def workspace_dirs(root):
     """The packages a workspace runner reaches: pnpm-workspace.yaml's `packages:`, or package.json's `workspaces`."""
     globs = []
@@ -273,6 +282,7 @@ def ci_jobs(root):
             "golangciBudget": golangci_budget(root) if "golangci-lint run" in script else "",
             "compiles": go_compiles(script),
             "lengthCheck": length_check(script),
+            "goTests": go_tests(script),
             "followed": followed,
             # A review or secrets job's prompt mentions tests and builds; its name says what it gates.
             "kinds": [k for k in kinds_of(name) if k in ("review", "secrets")]
@@ -282,7 +292,7 @@ def ci_jobs(root):
         text = COMMENT.sub("", wf.read_text(errors="replace"))
         for job, body in re.findall(r"^  ([\w-]+):\n((?:    .*\n|\n)*)", text, re.M):
             jobs.append({"ci": "github", "name": job, "blocking": "continue-on-error: true" not in body,
-                         "manual": False, "offMR": "", "compiles": go_compiles(body), "lengthCheck": length_check(body),
+                         "manual": False, "offMR": "", "compiles": go_compiles(body), "lengthCheck": length_check(body), "goTests": go_tests(body),
                          "kinds": sorted(set(kinds_of(job) + kinds_of(body)))})
     return [j for j in jobs if not j["manual"]]
 
